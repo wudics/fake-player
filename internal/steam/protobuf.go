@@ -73,6 +73,9 @@ func (r *protoReader) varint() uint64 {
 	var v uint64
 	s := 0
 	for {
+		if r.off >= len(r.data) {
+			return v
+		}
 		b := r.data[r.off]
 		r.off++
 		v |= uint64(b&0x7F) << s
@@ -95,24 +98,55 @@ func (r *protoReader) readField() (field int, wireType int, ok bool) {
 }
 
 func (r *protoReader) skipField(wireType int) {
+	if r.off >= len(r.data) {
+		return
+	}
 	switch wireType {
 	case 0:
 		r.varint()
 	case 1:
-		r.off += 8
+		if r.off+8 <= len(r.data) {
+			r.off += 8
+		} else {
+			r.off = len(r.data)
+		}
 	case 2:
 		length := r.varint()
-		r.off += int(length)
+		if r.off+int(length) <= len(r.data) {
+			r.off += int(length)
+		} else {
+			r.off = len(r.data)
+		}
 	case 5:
-		r.off += 4
+		if r.off+4 <= len(r.data) {
+			r.off += 4
+		} else {
+			r.off = len(r.data)
+		}
 	}
 }
 
 func (r *protoReader) string_() string {
 	length := r.varint()
+	if int(length) > r.remaining() {
+		r.off = len(r.data)
+		return ""
+	}
 	s := string(r.data[r.off : r.off+int(length)])
 	r.off += int(length)
 	return s
+}
+
+func (r *protoReader) bytes() []byte {
+	length := r.varint()
+	if int(length) > r.remaining() {
+		r.off = len(r.data)
+		return nil
+	}
+	b := make([]byte, length)
+	copy(b, r.data[r.off:r.off+int(length)])
+	r.off += int(length)
+	return b
 }
 
 func (r *protoReader) int32_() int32 {
