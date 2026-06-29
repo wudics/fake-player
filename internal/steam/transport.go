@@ -19,14 +19,23 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func expectedResponseType(reqType int32) int32 {
+	switch reqType {
+	case k_EMsgClientGetAppOwnershipTicket:
+		return k_EMsgClientGetAppOwnershipTicketResponse
+	}
+	return 0
+}
+
 type ServiceResponse struct {
 	Body  []byte
 	EResult int32
 }
 
 type PendingJob struct {
-	result chan ServiceResponse
-	timer  *time.Timer
+	result           chan ServiceResponse
+	timer            *time.Timer
+	expectedMsgType  int32
 }
 
 type WSTransport struct {
@@ -111,7 +120,7 @@ func (t *WSTransport) sendMessageWithJob(msgType int32, header []byte, body []by
 
 	pj := &PendingJob{result: make(chan ServiceResponse, 1), timer: time.AfterFunc(10*time.Second, func() {
 		t.removeJob(jobID)
-	})}
+	}), expectedMsgType: expectedResponseType(msgType)}
 	t.addJob(jobID, pj)
 
 	h := &protoWriter{}
@@ -159,7 +168,7 @@ func (t *WSTransport) sendServiceCall(apiInterface, apiMethod string, apiVersion
 
 	pj := &PendingJob{result: make(chan ServiceResponse, 1), timer: time.AfterFunc(10*time.Second, func() {
 		t.removeJob(jobID)
-	})}
+	}), expectedMsgType: 0}
 	t.addJob(jobID, pj)
 
 	h := &protoWriter{}
@@ -328,14 +337,19 @@ func (t *WSTransport) handleSingleMessage(msgType int32, body []byte, hdr []byte
 		t.mu.Lock()
 		pj, ok := t.pendingJobs[jobidTarget]
 		if ok {
-			delete(t.pendingJobs, jobidTarget)
-			pj.timer.Stop()
+			if pj.expectedMsgType != 0 && pj.expectedMsgType != msgType {
+				// Wrong message type matched, let it fall through to handler
+				ok = false
+			} else {
+				delete(t.pendingJobs, jobidTarget)
+				pj.timer.Stop()
+			}
 		}
 		t.mu.Unlock()
 		if ok {
 			pj.result <- ServiceResponse{Body: body, EResult: eresult}
+			return
 		}
-		return
 	}
 
 	// no job matched, forward to handler

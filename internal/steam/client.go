@@ -383,7 +383,18 @@ func (c *Client) GetAuthTicket(appID uint32) ([]byte, error) {
 
 	if len(c.ownershipTicket) == 0 {
 		log.Printf("requesting ownership ticket for app %d...", appID)
-		ticket, err := c.requestOwnershipTicket(appID)
+		var ticket []byte
+		var err error
+		for attempt := 0; attempt < 3; attempt++ {
+			ticket, err = c.requestOwnershipTicket(appID)
+			if err == nil {
+				break
+			}
+			log.Printf("request ownership ticket attempt %d failed: %v", attempt+1, err)
+			if attempt < 2 {
+				time.Sleep(2 * time.Second)
+			}
+		}
 		if err != nil {
 			return nil, fmt.Errorf("request ownership ticket: %w", err)
 		}
@@ -420,6 +431,7 @@ func (c *Client) requestOwnershipTicket(appID uint32) ([]byte, error) {
 
 	r := &protoReader{data: resp}
 	var ticketData []byte
+	var eresult int32
 	for r.remaining() > 0 {
 		field, wt, ok := r.readField()
 		if !ok {
@@ -427,7 +439,7 @@ func (c *Client) requestOwnershipTicket(appID uint32) ([]byte, error) {
 		}
 		switch field {
 		case 1:
-			_ = r.int32_()
+			eresult = r.int32_()
 		case 2:
 			ticketData = []byte(r.string_())
 		default:
@@ -435,7 +447,7 @@ func (c *Client) requestOwnershipTicket(appID uint32) ([]byte, error) {
 		}
 	}
 	if len(ticketData) == 0 {
-		return nil, fmt.Errorf("empty ownership ticket")
+		return nil, fmt.Errorf("empty ownership ticket (eresult=%d)", eresult)
 	}
 	log.Printf("ownership ticket received: %d bytes", len(ticketData))
 	return ticketData, nil

@@ -193,7 +193,7 @@ func (t *TCPTransport) sendMessageWithJob(msgType int32, header []byte, body []b
 
 	pj := &PendingJob{result: make(chan ServiceResponse, 1), timer: time.AfterFunc(10*time.Second, func() {
 		t.removeJob(jobID)
-	})}
+	}), expectedMsgType: expectedResponseType(msgType)}
 	t.addJob(jobID, pj)
 
 	h := &protoWriter{}
@@ -231,7 +231,7 @@ func (t *TCPTransport) sendServiceCall(apiInterface, apiMethod string, apiVersio
 
 	pj := &PendingJob{result: make(chan ServiceResponse, 1), timer: time.AfterFunc(10*time.Second, func() {
 		t.removeJob(jobID)
-	})}
+	}), expectedMsgType: 0}
 	t.addJob(jobID, pj)
 
 	h := &protoWriter{}
@@ -397,8 +397,12 @@ func (t *TCPTransport) handleMessage(msgType int32, body, hdr []byte) {
 		t.mu.Lock()
 		pj, ok := t.pendingJobs[jobidTarget]
 		if ok {
-			delete(t.pendingJobs, jobidTarget)
-			pj.timer.Stop()
+			if pj.expectedMsgType != 0 && pj.expectedMsgType != msgType {
+				ok = false
+			} else {
+				delete(t.pendingJobs, jobidTarget)
+				pj.timer.Stop()
+			}
 		}
 		t.mu.Unlock()
 		if ok {
