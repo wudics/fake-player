@@ -1,0 +1,8 @@
+# Custom Steam CM WebSocket addresses
+# One address per line, format: host:port
+# Priority: these are tried first, then API fetch, then hardcoded fallback
+#
+# Examples:
+# cmp1-hkg1.steamserver.net:27024
+# cmp2-hkg1.steamserver.net:27024
+# cmp1-tyo3.steamserver.net:443

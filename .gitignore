@@ -9,7 +9,8 @@ token.json
 *.token
 
 # CM server config (optional, user-specific)
-cm_servers.txt
+#cm_servers.txt
+#text.txt
 
 # IDE
 .idea/

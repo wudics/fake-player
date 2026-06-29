@@ -1,0 +1,26 @@
+export https_proxy="http://127.0.0.1:7897"
+export http_proxy="http://127.0.0.1:7897"
+
+
+
+# 1. 测试 Steam 网页 API
+curl -v "https://api.steampowered.com/ISteamDirectory/GetCMList/v1/?format=json&cellid=0"
+
+# 2. 测试 CM 服务器是否可达
+nc -zv -w5 155.133.252.40 27017
+nc -zv -w5 cmp2-hkg1.steamserver.net 27025
+
+# 3. 测试更常用的 Steam 域名
+ping cm1.steampowered.com
+
+
+
+/home/wudics/Documents/coding/go/bin/go build -o fake-player ./cmd/fake-player
+
+
+./fake-player -addr 122.227.247.6 -port 27014
+./fake-player -addr 103.40.14.164 -port 27011
+
+python cs_server_info.py 122.227.247.6 27014
+python cs_server_info.py 122.227.247.6 27014 --players
+python cs_server_info.py 103.40.14.164 27011 --players
