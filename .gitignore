@@ -1,0 +1,26 @@
+# Go binaries
+fake-player
+*.exe
+*.test
+*.out
+
+# Token / config files with secrets
+token.json
+*.token
+
+# CM server config (optional, user-specific)
+cm_servers.txt
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Go workspace
+go.work
+go.work.sum
