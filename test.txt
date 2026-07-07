@@ -20,7 +20,13 @@ ping cm1.steampowered.com
 
 ./fake-player -addr 122.227.247.6 -port 27014
 ./fake-player -addr 103.40.14.164 -port 27011
+./fake-player -addr 160.202.231.11 -port 27272 -name 'jiaolin1988'
+./fake-player -addr 160.202.231.11 -port 27272 -username jiaolin1988 -password 'xxx' -name 'jiaolin1988'
+./fake-player -username jiaolin1988 -password 'xxx' -token token.json.jiaolin1988 -addr 160.202.231.11 -port 27272 -name 'jiaolin1988'
 
 python cs_server_info.py 122.227.247.6 27014
 python cs_server_info.py 122.227.247.6 27014 --players
 python cs_server_info.py 103.40.14.164 27011 --players
+
+
+./hlds_run -console -game cstrike +ip 0.0.0.0 +port 27272 +map cs_estate +maxplayers 32 +sys_ticrate 1000 +pingboost 2

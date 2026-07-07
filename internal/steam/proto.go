@@ -15,7 +15,7 @@ const (
 	k_EMsgClientUpdateMachineAuthResponse     = 5538
 	k_EMsgClientAuthList                      = 5432
 	k_EMsgClientAuthListAck                   = 5575
-	k_EMsgClientTicketAuthComplete            = 5604
+	k_EMsgClientTicketAuthComplete            = 5429
 	k_EMsgClientGamesPlayed                   = 742
 	k_EMsgClientHeartBeat                     = 703
 	k_EMsgClientGetAppOwnershipTicket         = 857

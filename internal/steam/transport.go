@@ -43,7 +43,7 @@ type WSTransport struct {
 	mu                sync.Mutex
 	pendingJobs       map[string]*PendingJob
 	clientSession     int32
-	msgHandler        func(msgType int32, body []byte)
+	msgHandler        func(msgType int32, body, hdr []byte)
 	disconnectHandler func()
 }
 
@@ -103,7 +103,7 @@ func (t *WSTransport) sendProtobuf(msgType int32, header, body []byte) error {
 	return t.conn.WriteMessage(websocket.BinaryMessage, buf)
 }
 
-func (t *WSTransport) SetMessageHandler(handler func(msgType int32, body []byte)) {
+func (t *WSTransport) SetMessageHandler(handler func(msgType int32, body, hdr []byte)) {
 	t.msgHandler = handler
 }
 
@@ -357,7 +357,7 @@ func (t *WSTransport) handleSingleMessage(msgType int32, body []byte, hdr []byte
 	h := t.msgHandler
 	t.mu.Unlock()
 	if h != nil {
-		h(msgType, body)
+		h(msgType, body, hdr)
 	}
 }
 

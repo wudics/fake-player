@@ -43,7 +43,7 @@ type TCPTransport struct {
 	mu            sync.Mutex
 	sessionKey    []byte
 	pendingJobs   map[string]*PendingJob
-	msgHandler    func(msgType int32, body []byte)
+	msgHandler    func(msgType int32, body, hdr []byte)
 	disconnectHandler func()
 }
 
@@ -302,7 +302,7 @@ func (t *TCPTransport) readLoop() {
 		if rawType&PROTO_MASK == 0 {
 			// Non-protobuf message (e.g., legacy LogOnResponse)
 			if h := t.msgHandler; h != nil {
-				h(int32(rawType), plaintext[4:])
+				h(int32(rawType), plaintext[4:], nil)
 			}
 			continue
 		}
@@ -407,12 +407,12 @@ func (t *TCPTransport) handleMessage(msgType int32, body, hdr []byte) {
 		t.mu.Unlock()
 		if ok {
 			pj.result <- ServiceResponse{Body: body, EResult: eresult}
+			return
 		}
-		return
 	}
 
 	if h := t.msgHandler; h != nil {
-		h(msgType, body)
+		h(msgType, body, hdr)
 	}
 }
 
@@ -485,7 +485,7 @@ func (t *TCPTransport) symmetricDecrypt(input []byte) ([]byte, error) {
 	return plaintext, nil
 }
 
-func (t *TCPTransport) SetMessageHandler(handler func(msgType int32, body []byte)) {
+func (t *TCPTransport) SetMessageHandler(handler func(msgType int32, body, hdr []byte)) {
 	t.msgHandler = handler
 }
 

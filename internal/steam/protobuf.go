@@ -156,3 +156,33 @@ func (r *protoReader) int32_() int32 {
 func (r *protoReader) uint32_() uint32 {
 	return uint32(r.varint())
 }
+
+func (r *protoReader) fixed32_() uint32 {
+	if r.off+4 > len(r.data) {
+		r.off = len(r.data)
+		return 0
+	}
+	v := uint32(r.data[r.off]) |
+		uint32(r.data[r.off+1])<<8 |
+		uint32(r.data[r.off+2])<<16 |
+		uint32(r.data[r.off+3])<<24
+	r.off += 4
+	return v
+}
+
+func (r *protoReader) fixed64_() uint64 {
+	if r.off+8 > len(r.data) {
+		r.off = len(r.data)
+		return 0
+	}
+	v := uint64(r.data[r.off]) |
+		uint64(r.data[r.off+1])<<8 |
+		uint64(r.data[r.off+2])<<16 |
+		uint64(r.data[r.off+3])<<24 |
+		uint64(r.data[r.off+4])<<32 |
+		uint64(r.data[r.off+5])<<40 |
+		uint64(r.data[r.off+6])<<48 |
+		uint64(r.data[r.off+7])<<56
+	r.off += 8
+	return v
+}

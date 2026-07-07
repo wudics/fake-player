@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha1"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -23,7 +24,7 @@ type Transport interface {
 	sendProtobuf(msgType int32, header, body []byte) error
 	sendServiceCall(apiInterface, apiMethod string, apiVersion int, body []byte) ([]byte, error)
 	sendMessageWithJob(msgType int32, header []byte, body []byte) ([]byte, error)
-	SetMessageHandler(handler func(msgType int32, body []byte))
+	SetMessageHandler(handler func(msgType int32, body, hdr []byte))
 	SetDisconnectHandler(handler func())
 	close()
 }
@@ -49,18 +50,24 @@ type Client struct {
 	connectTimes   int
 	cmConnectTime  time.Time
 	authTicket     []byte
+	authSeqMe      int32
+	authSeqThem    int32
 
-	logonCh   chan error
+	logonCh      chan error
+	AuthCompleteCh chan struct{}
+	AuthListAckCh chan struct{}
 }
 
 func NewClient(username, password, twoFactor, authCode, cmConfigPath string) *Client {
 	return &Client{
-		username:     username,
-		password:     password,
-		twoFactor:    twoFactor,
-		authCode:     authCode,
-		cmConfigPath: cmConfigPath,
-		logonCh:      make(chan error, 1),
+		username:       username,
+		password:       password,
+		twoFactor:      twoFactor,
+		authCode:       authCode,
+		cmConfigPath:   cmConfigPath,
+		logonCh:        make(chan error, 1),
+		AuthCompleteCh: make(chan struct{}, 1),
+		AuthListAckCh:  make(chan struct{}, 1),
 	}
 }
 
@@ -123,9 +130,21 @@ func (c *Client) ConnectTCP() error {
 	return fmt.Errorf("failed to connect to any CM server")
 }
 
-func (c *Client) handleMessage(msgType int32, body []byte) {
+func (c *Client) handleMessage(msgType int32, body, hdr []byte) {
 	switch msgType {
 	case k_EMsgClientLogOnResponse:
+		hr := &protoReader{data: hdr}
+		for hr.remaining() > 0 {
+			field, wt, ok := hr.readField()
+			if !ok {
+				break
+			}
+			if field == 2 {
+				c.sessionID = hr.int32_()
+				break
+			}
+			hr.skipField(wt)
+		}
 		c.handleLogOnResponse(body)
 	case k_EMsgClientGameConnectTokens:
 		c.handleGameConnectTokens(body)
@@ -134,9 +153,62 @@ func (c *Client) handleMessage(msgType int32, body []byte) {
 	case k_EMsgClientAccountInfo:
 	case k_EMsgClientNewLoginKey:
 	case k_EMsgClientAuthListAck:
-		log.Printf("auth list acknowledged by steam")
+		ar := &protoReader{data: body}
+		var ackEresult int32
+		for ar.remaining() > 0 {
+			field, wt, ok := ar.readField()
+			if !ok {
+				break
+			}
+			if field == 5 {
+				ackEresult = ar.int32_()
+				break
+			}
+			ar.skipField(wt)
+		}
+		log.Printf("auth list acknowledged by steam, eresult=%d", ackEresult)
+		select {
+		case c.AuthListAckCh <- struct{}{}:
+		default:
+		}
 	case k_EMsgClientTicketAuthComplete:
-		log.Printf("auth ticket has been authenticated")
+		ar := &protoReader{data: body}
+		var authResp int32
+		var ticketCRC uint32
+		var ownerSteamID uint64
+		for ar.remaining() > 0 {
+			field, wt, ok := ar.readField()
+			if !ok {
+				break
+			}
+			switch field {
+			case 4:
+				authResp = ar.int32_()
+			case 6:
+				ticketCRC = ar.uint32_()
+			case 8:
+				ownerSteamID = ar.fixed64_()
+			default:
+				ar.skipField(wt)
+			}
+		}
+		respNames := map[int32]string{
+			0: "OK", 1: "UserNotConnectedToSteam", 2: "NoLicenseOrExpired",
+			3: "VACBanned", 4: "LoggedInElseWhere", 5: "VACCheckTimedOut",
+			6: "AuthTicketCanceled", 7: "AuthTicketInvalidAlreadyUsed",
+			8: "AuthTicketInvalid", 9: "PublisherIssuedBan",
+		}
+		name := respNames[authResp]
+		if name == "" {
+			name = fmt.Sprintf("Unknown(%d)", authResp)
+		}
+		log.Printf("ticket auth complete: response=%s crc=%d owner=%d", name, ticketCRC, ownerSteamID)
+		if authResp == 0 {
+			select {
+			case c.AuthCompleteCh <- struct{}{}:
+			default:
+			}
+		}
 	case 5501: // ClientServersAvailable
 	case 5456: // ClientEmailAddrInfo
 	case 767:  // ClientFriendsList
@@ -148,6 +220,7 @@ func (c *Client) handleMessage(msgType int32, body []byte) {
 	case 5430: // ClientIsLimitedAccount
 	case 146:  // ServiceMethod
 	default:
+		log.Printf("unhandled msgType=%d body=%d bytes: %x", msgType, len(body), body)
 	}
 }
 
@@ -164,16 +237,33 @@ func (c *Client) handleLogOnResponse(data []byte) {
 			eresult = r.int32_()
 		case 3:
 			c.heartbeatInterval = r.int32_()
+		case 4:
+			_ = r.varint() // deprecated_public_ip (varint, unused)
 		case 6:
-			_ = r.varint()
-		case 8:
-			c.sessionID = r.int32_()
-		case 9:
-			c.publicIP = r.uint32_()
+			_ = r.varint() // account_flags
+		case 15:
+			if wt == 2 { // CMsgIPAddress (embedded message)
+				ipMsg := r.bytes()
+				ir := &protoReader{data: ipMsg}
+				for ir.remaining() >= 4 {
+					f, wt2, ok2 := ir.readField()
+					if !ok2 {
+						break
+					}
+					if f == 1 && wt2 == 5 { // v4 = fixed32
+						c.publicIP = ir.fixed32_()
+						break
+					}
+					ir.skipField(wt2)
+				}
+			} else {
+				r.skipField(wt)
+			}
 		default:
 			r.skipField(wt)
 		}
 	}
+	log.Printf("logon response: eresult=%d publicIP=%d (0x%x)", eresult, c.publicIP, c.publicIP)
 	if eresult == 1 {
 		c.logonCh <- nil
 	} else {
@@ -191,13 +281,13 @@ func (c *Client) handleGameConnectTokens(data []byte) {
 		}
 		switch field {
 		case 1:
+			_ = r.int32_() // max_tokens_to_keep (skip)
+		case 2:
 			token := r.string_()
 			c.tokenMu.Lock()
 			c.gcTokens = append(c.gcTokens, token)
 			c.tokenMu.Unlock()
 			count++
-		case 2:
-			_ = r.int32_()
 		default:
 			r.skipField(wt)
 		}
@@ -323,8 +413,6 @@ func (c *Client) loginWithToken() error {
 	h := &protoWriter{}
 	h.fixed64(1, c.steamID)
 	h.int32(2, 0)
-	h.fixed64(3, ^uint64(0))
-	h.fixed64(4, ^uint64(0))
 
 	body := &protoWriter{}
 	body.uint32(1, 65580)
@@ -401,19 +489,18 @@ func (c *Client) GetAuthTicket(appID uint32) ([]byte, error) {
 		c.ownershipTicket = ticket
 	}
 
-	ticket := c.buildAuthSessionTicket(appID)
-	if ticket == nil {
+	fullBlob := c.buildAuthSessionTicket(appID)
+	if fullBlob == nil {
 		return nil, fmt.Errorf("build auth session ticket failed")
 	}
 
 	log.Printf("sending auth list to steam...")
-	if err := c.sendAuthList(appID, ticket); err != nil {
+	if err := c.sendAuthList(appID, c.authTicket); err != nil { // use auth token, not full blob
 		return nil, fmt.Errorf("send auth list: %w", err)
 	}
 
-	c.authTicket = ticket
-	log.Printf("auth ticket ready, size=%d bytes", len(ticket))
-	return ticket, nil
+	log.Printf("auth ticket ready, size=%d bytes (auth token: %d bytes)", len(fullBlob), len(c.authTicket))
+	return fullBlob, nil
 }
 
 func (c *Client) requestOwnershipTicket(appID uint32) ([]byte, error) {
@@ -440,7 +527,7 @@ func (c *Client) requestOwnershipTicket(appID uint32) ([]byte, error) {
 		switch field {
 		case 1:
 			eresult = r.int32_()
-		case 2:
+		case 3:
 			ticketData = []byte(r.string_())
 		default:
 			r.skipField(wt)
@@ -453,35 +540,89 @@ func (c *Client) requestOwnershipTicket(appID uint32) ([]byte, error) {
 	return ticketData, nil
 }
 
-func (c *Client) buildAuthSessionTicket(appID uint32) []byte {
+func (c *Client) pullGcToken() []byte {
 	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
 	if len(c.gcTokens) == 0 {
-		c.tokenMu.Unlock()
 		return nil
 	}
 	token := c.gcTokens[0]
 	c.gcTokens = c.gcTokens[1:]
-	c.tokenMu.Unlock()
+	return []byte(token)
+}
+
+func (c *Client) buildAuthSessionTicket(appID uint32) []byte {
+	gcToken := c.pullGcToken()
+	if gcToken == nil {
+		return nil
+	}
 
 	c.connectTimes++
 
-	buf := &protoWriter{}
-	buf.uint32(0, uint32(len(token)))
-	buf.buf = append(buf.buf, token...)
-	buf.uint32(0, 24)
-	buf.uint32(0, 1)
-	buf.uint32(0, 2)
-	buf.uint32(0, c.publicIP)
-	buf.uint32(0, 0)
+	log.Printf("GC token (%d bytes): %x", len(gcToken), gcToken)
+	log.Printf("ownership ticket (%d bytes): %x", len(c.ownershipTicket), c.ownershipTicket)
 
-	elapsed := time.Since(c.cmConnectTime).Milliseconds()
-	ts := int64(token[0]) + elapsed
-	buf.uint64(0, uint64(ts))
-	buf.uint32(0, uint32(c.connectTimes))
-	buf.uint32(0, uint32(len(c.ownershipTicket)))
-	buf.buf = append(buf.buf, c.ownershipTicket...)
+	u32 := make([]byte, 4)
+	var authToken []byte  // For CMsgAuthTicket.ticket (28-byte header)
+	var fullBlob []byte    // For game server (32-byte header)
 
-	return buf.buf
+	// GC Token
+	binary.LittleEndian.PutUint32(u32, uint32(len(gcToken)))
+	authToken = append(authToken, u32...)
+	authToken = append(authToken, gcToken...)
+	fullBlob = append(fullBlob, u32...)
+	fullBlob = append(fullBlob, gcToken...)
+
+	timestamp := uint32(time.Since(c.cmConnectTime).Milliseconds())
+
+	// Auth Token session header (28 bytes) — for CMsgAuthTicket.ticket (Steam validation)
+	// [24][1][2][IP][0][timestamp][1]
+	binary.LittleEndian.PutUint32(u32, 6*4)  // length of remaining header = 24
+	authToken = append(authToken, u32...)
+	binary.LittleEndian.PutUint32(u32, 1)
+	authToken = append(authToken, u32...)
+	binary.LittleEndian.PutUint32(u32, 2)
+	authToken = append(authToken, u32...)
+	binary.BigEndian.PutUint32(u32, c.publicIP)
+	authToken = append(authToken, u32...)
+	binary.LittleEndian.PutUint32(u32, 0)
+	authToken = append(authToken, u32...)
+	binary.LittleEndian.PutUint32(u32, timestamp)
+	authToken = append(authToken, u32...)
+	binary.LittleEndian.PutUint32(u32, 1)
+	authToken = append(authToken, u32...)
+
+	// Full Blob session header (32 bytes) — for game server
+	// [24][1][2][IP][0][timestamp][connCount][1]
+	binary.LittleEndian.PutUint32(u32, 24)
+	fullBlob = append(fullBlob, u32...)
+	binary.LittleEndian.PutUint32(u32, 1)
+	fullBlob = append(fullBlob, u32...)
+	binary.LittleEndian.PutUint32(u32, 2)
+	fullBlob = append(fullBlob, u32...)
+	binary.BigEndian.PutUint32(u32, c.publicIP)
+	fullBlob = append(fullBlob, u32...)
+	binary.LittleEndian.PutUint32(u32, 0)
+	fullBlob = append(fullBlob, u32...)
+	binary.LittleEndian.PutUint32(u32, timestamp)
+	fullBlob = append(fullBlob, u32...)
+	binary.LittleEndian.PutUint32(u32, uint32(c.connectTimes))
+	fullBlob = append(fullBlob, u32...)
+	binary.LittleEndian.PutUint32(u32, 1)
+	fullBlob = append(fullBlob, u32...)
+
+	// Ownership Ticket (only in full blob, not auth token)
+	binary.LittleEndian.PutUint32(u32, uint32(len(c.ownershipTicket)))
+	fullBlob = append(fullBlob, u32...)
+	fullBlob = append(fullBlob, c.ownershipTicket...)
+
+	// Store auth token for CMsgAuthTicket
+	c.authTicket = authToken
+
+	log.Printf("auth token (%d bytes): %x", len(authToken), authToken)
+	log.Printf("full blob (%d bytes): %x", len(fullBlob), fullBlob)
+
+	return fullBlob
 }
 
 func (c *Client) sendAuthList(appID uint32, ticket []byte) error {
@@ -490,27 +631,25 @@ func (c *Client) sendAuthList(appID uint32, ticket []byte) error {
 	h.fixed64(1, c.steamID)
 
 	body := &protoWriter{}
-	body.uint32(1, appID)
-
 	c.tokenMu.Lock()
-	body.int32(2, int32(len(c.gcTokens)))
+	body.uint32(1, uint32(len(c.gcTokens)))  // tokens_left
 	c.tokenMu.Unlock()
 
-	ticketPart := ticket
-	if len(ticketPart) > 52 {
-		ticketPart = ticketPart[:52]
-	}
-	crc := crc32.ChecksumIEEE(ticketPart)
+	body.uint32(2, uint32(c.authSeqThem))    // last_request_seq (seq from server)
+	body.uint32(3, uint32(int32(c.authSeqThem - 1)))  // last_request_seq_from_server
+
+	crc := crc32.ChecksumIEEE(ticket)
 
 	sub := &protoWriter{}
-	sub.uint32(1, 0)
-	sub.fixed64(2, 0)
-	sub.fixed64(3, uint64(appID))
-	sub.uint32(4, uint32(c.sessionID*10+5))
-	sub.uint32(5, crc)
-	sub.bytes(6, ticketPart)
+	sub.fixed64(4, uint64(appID))              // gameid = appID
+	sub.uint32(6, crc)                         // ticket_crc = CRC32 of auth token
+	sub.bytes(7, ticket)                       // ticket = auth token (28 byte header, no ownership)
 
-	body.bytes(3, sub.buf)
+	body.bytes(4, sub.buf)                     // tickets
+	body.uint32(5, appID)                      // app_ids
+
+	c.authSeqMe++
+	body.uint32(6, uint32(c.authSeqMe))        // message_sequence
 
 	return c.transport.sendProtobuf(k_EMsgClientAuthList, h.buf, body.buf)
 }
@@ -857,6 +996,10 @@ func (c *Client) heartbeat() {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for range ticker.C {
+		if c.transport == nil {
+			log.Printf("heartbeat: transport is nil, stopping")
+			return
+		}
 		h := &protoWriter{}
 		h.int32(2, c.sessionID)
 		h.fixed64(1, c.steamID)
